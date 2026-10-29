@@ -49,6 +49,53 @@ assert.equal(context.isHttpUrl(null), false)
 assert.equal(context.isHttpUrl(undefined), false)
 assert.equal(context.isHttpUrl("  https://covers.example/a.jpg  "), true)
 
+assert.equal(context.isLocalArtUrl("/home/me/cover.jpg"), true)
+assert.equal(context.isLocalArtUrl("file:///home/me/cover.jpg"), true)
+assert.equal(context.isLocalArtUrl("FILE:///home/me/cover.jpg"), true)
+assert.equal(context.isLocalArtUrl("file://host/cover.jpg"), false)
+assert.equal(context.isLocalArtUrl("//covers.example/a.jpg"), false)
+assert.equal(context.isLocalArtUrl("http://covers.example/a.jpg"), false)
+assert.equal(context.isLocalArtUrl("https://covers.example/a.jpg"), false)
+assert.equal(context.isLocalArtUrl("qrc:/cover.jpg"), false)
+assert.equal(context.isLocalArtUrl("image://provider/a"), false)
+assert.equal(context.isLocalArtUrl("cover.jpg"), false)
+assert.equal(context.isLocalArtUrl(""), false)
+assert.equal(context.isLocalArtUrl(null), false)
+
+// Regression for submission #11818: http art fell through as "local" and was
+// handed straight to an Image, bypassing the helper's bounded download.
+const httpArt = "http://covers.example/a.jpg"
+assert.equal(context.displayArtUrl(httpArt, ""), "")
+assert.equal(context.displayArtUrl("HTTP://covers.example/a.jpg", ""), "")
+assert.deepEqual([...context.artJob(httpArt, "file:///music/a.flac")], [])
+for (const refused of ["ftp://x/a.jpg", "data:image/png;base64,AAAA", "qrc:/a.png", "image://p/a", "//x/a.jpg"]) {
+  assert.equal(context.displayArtUrl(refused, ""), "", refused)
+  assert.deepEqual([...context.artJob(refused, "")], [], refused)
+}
+// https only reaches an Image as the helper's cached file, never directly.
+const httpsArt = "https://covers.example/a.jpg"
+assert.equal(context.displayArtUrl(httpsArt, ""), "")
+assert.equal(context.displayArtUrl(httpsArt, "file:///cache/art-1.jpg"), "file:///cache/art-1.jpg")
+assert.equal(context.displayArtUrl(httpArt, httpsArt), "")
+assert.deepEqual([...context.artJob(httpsArt, "")], ["fetch-art", httpsArt])
+assert.equal(context.displayArtUrl("/home/me/cover.jpg", ""), "/home/me/cover.jpg")
+assert.equal(context.displayArtUrl("file:///home/me/cover.jpg", ""), "file:///home/me/cover.jpg")
+assert.deepEqual([...context.artJob("file:///home/me/cover.jpg", "file:///music/a.flac")], [])
+assert.deepEqual([...context.artJob("", "file:///music/a.flac")], ["extract-art", "file:///music/a.flac"])
+assert.deepEqual([...context.artJob("", "")], [])
+
+// The QML must route every art decision through those functions: the
+// service's artUrl is the only source the card's Images bind to.
+const service = fs.readFileSync(new URL("../Service.qml", import.meta.url), "utf8")
+const widget = fs.readFileSync(new URL("../BarWidget.qml", import.meta.url), "utf8")
+assert.match(service, /readonly property string artUrl: Model\.displayArtUrl\(mprisArtUrl, fetchedArtUrl\)/)
+assert.match(service, /helperCommand\(Model\.artJob\(|var job = Model\.artJob\(mprisArtUrl, trackFileUrl\)/)
+assert.doesNotMatch(service, /localArtUrl/)
+assert.match(widget, /readonly property string artUrl: service \? service\.artUrl : ""/)
+for (const m of widget.matchAll(/source:\s*([^\n]+)/g)) {
+  if (/artUrl/i.test(m[1])) assert.equal(m[1].trim(), "root.artUrl")
+}
+
 // MPRIS hands over an artist as a string or a list depending on the player.
 assert.equal(context.artistText("Ella Fitzgerald"), "Ella Fitzgerald")
 assert.equal(context.artistText(["Ella Fitzgerald", "Louis Armstrong"]), "Ella Fitzgerald, Louis Armstrong")
