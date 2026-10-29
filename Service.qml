@@ -93,12 +93,7 @@ Item {
     ? Model.cleanField(String(activePlayer.metadata["xesam:url"] || ""))
     : ""
   property string fetchedArtUrl: ""
-  // Local paths and file urls load straight off disk in an Image. An https
-  // art url never reaches an Image: the helper downloads it into the
-  // size-bounded cache and the card points at the cached file instead, so a
-  // hostile art server cannot make the shell buffer its response.
-  readonly property string localArtUrl: mprisArtUrl !== "" && !Model.isHttpUrl(mprisArtUrl) ? mprisArtUrl : ""
-  readonly property string artUrl: localArtUrl !== "" ? localArtUrl : fetchedArtUrl
+  readonly property string artUrl: Model.displayArtUrl(mprisArtUrl, fetchedArtUrl)
   readonly property string playerName: activePlayer
     ? Model.cleanField(activePlayer.identity || activePlayer.desktopEntry)
     : ""
@@ -451,6 +446,7 @@ Item {
   //  - an https url is downloaded by the helper into the size-bounded cache
   //    (never by an Image element, whose byte flow Qt does not bound) and
   //    the card points at the cached file instead;
+  //  - any other scheme, http included, is refused and never reaches an Image;
   //  - when the player ships no art url but names a local file, the
   //    embedded tags are extracted as a fallback.
   // A pending fetch keeps the last art so the card does not flicker on a
@@ -458,17 +454,11 @@ Item {
   function refreshArt() {
     fetchedArtUrl = ""
     if (artProcess.running) return
-    if (Model.isHttpUrl(mprisArtUrl)) {
-      artProcess.pendingSignature = signature
-      artProcess.command = helperCommand(["fetch-art", mprisArtUrl])
-      artProcess.running = true
-    } else if (mprisArtUrl !== "") {
-      return  // a local art url loads directly; nothing to fetch
-    } else if (trackFileUrl !== "") {
-      artProcess.pendingSignature = signature
-      artProcess.command = helperCommand(["extract-art", trackFileUrl])
-      artProcess.running = true
-    }
+    var job = Model.artJob(mprisArtUrl, trackFileUrl)
+    if (job.length === 0) return
+    artProcess.pendingSignature = signature
+    artProcess.command = helperCommand(job)
+    artProcess.running = true
   }
 
   // A track change restarts the settle timer rather than publishing straight

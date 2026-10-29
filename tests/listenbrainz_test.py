@@ -97,8 +97,9 @@ class OversizedNativeHandler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        # Exactly one byte over the 1 MiB cap so the client reads the whole
-        # body, detects the oversize, and closes without a connection reset.
+        # Drain the request first: closing with it unread makes the kernel
+        # reset the connection before the client has read the response.
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
         blob = b"x" * (helper.MAX_HTTP_RESPONSE_BYTES + 1)
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

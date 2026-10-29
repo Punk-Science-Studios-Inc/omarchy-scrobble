@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.2
+
+Only local files ever reach the card's images.
+
+- Treat an art url as local only when it is an absolute path or a
+  `file:///` url; `http` and every other scheme are refused before any
+  `Image` sees them, closing the bypass of the bounded `https` download
+  (marketplace review finding, submission #11818)
+- Move the art-source decision into `Model.js` (`artJob`, `displayArtUrl`)
+  and pin it, plus the QML wiring, with regression tests
+
 ## 1.5.1
 
 Cover art from the network no longer touches the QML image pipeline.

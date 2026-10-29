@@ -94,11 +94,32 @@ function shouldSubmitListen(durationMs, playedMs) {
   return Number(playedMs) >= threshold
 }
 
-// Remote art is fetched by the helper, never by an Image element, so its
-// byte flow is bounded; anything else is a local path or file url.
 function isHttpUrl(value) {
   var text = cleanField(value)
   return text.substring(0, 8).toLowerCase() === "https://"
+}
+
+function isLocalArtUrl(value) {
+  var text = cleanField(value)
+  if (text.charAt(0) === "/") return text.charAt(1) !== "/"
+  return text.substring(0, 8).toLowerCase() === "file:///"
+}
+
+// Only local files ever reach an Image. https art goes to the helper's bounded
+// download; any other scheme (http included) is refused outright.
+function artJob(mprisArtUrl, trackFileUrl) {
+  var art = cleanField(mprisArtUrl)
+  var file = cleanField(trackFileUrl)
+  if (isHttpUrl(art)) return ["fetch-art", art]
+  if (art !== "") return []
+  if (file !== "") return ["extract-art", file]
+  return []
+}
+
+function displayArtUrl(mprisArtUrl, fetchedArtUrl) {
+  if (isLocalArtUrl(mprisArtUrl)) return cleanField(mprisArtUrl)
+  if (isLocalArtUrl(fetchedArtUrl)) return cleanField(fetchedArtUrl)
+  return ""
 }
 
 // ------------------------------------------------------------------ display
