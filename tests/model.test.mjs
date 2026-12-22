@@ -96,6 +96,26 @@ for (const m of widget.matchAll(/source:\s*([^\n]+)/g)) {
   if (/artUrl/i.test(m[1])) assert.equal(m[1].trim(), "root.artUrl")
 }
 
+// ---------------------------------------------------------- settings lookup
+
+const ID = "io.github.punkscience.omarchy-scrobble"
+const paused = { id: ID, enabled: false }
+const inSection = (name, entry) => ({ layout: { left: [{ id: "omarchy.menu" }], [name]: [null, entry] } })
+
+// Omarchy 4.0.3 and later: a plugin sees barConfig and no shellConfig.
+for (const section of ["left", "centerBegin", "center", "centerEnd", "right", "tray"]) {
+  assert.equal(context.settingsEntry(undefined, inSection(section, paused), ID), paused, section)
+}
+// Before 4.0.3: the whole file, where a plugin may sit outside the bar.
+assert.equal(context.settingsEntry({ bar: inSection("right", paused), plugins: [] }, undefined, ID), paused)
+assert.equal(context.settingsEntry({ bar: { layout: {} }, plugins: [paused] }, undefined, ID), paused)
+// Nothing to read yet means defaults, not a crash.
+for (const bar of [undefined, null, {}, { layout: null }, { layout: { right: null } }, inSection("right", { id: "other" })]) {
+  assert.deepEqual({ ...context.settingsEntry(null, bar, ID) }, {})
+}
+// The service must hand over both, or one side of 4.0.3 loses its settings.
+assert.match(service, /Model\.settingsEntry\(\s*shell \? shell\.shellConfig : null, shell \? shell\.barConfig : null, pluginId\)/)
+
 // MPRIS hands over an artist as a string or a list depending on the player.
 assert.equal(context.artistText("Ella Fitzgerald"), "Ella Fitzgerald")
 assert.equal(context.artistText(["Ella Fitzgerald", "Louis Armstrong"]), "Ella Fitzgerald, Louis Armstrong")

@@ -201,6 +201,24 @@ check("a listen uses track.scrobble", sent.get("method") == "track.scrobble", se
 check("a listen carries its timestamp", sent.get("timestamp[0]") == "1700000000")
 check("an empty album is omitted", "album[0]" not in sent)
 
+# A service switched off in the bar settings must not get the listen either.
+print("listen toggles")
+calls = []
+sends = {name: getattr(helper, name) for name in ("listenbrainz_send", "lastfm_send")}
+for name in sends:
+    setattr(helper, name, lambda *a, _name=name, **k: calls.append(_name) or {"ok": True})
+for flags, expected in (
+    ([], ["listenbrainz_send", "lastfm_send"]),
+    (["--no-lastfm"], ["listenbrainz_send"]),
+    (["--no-listenbrainz"], ["lastfm_send"]),
+):
+    calls.clear()
+    args = helper.build_parser().parse_args(["listen", "--artist", "A", "--title", "B"] + flags)
+    args.handler(args, CONFIG)
+    check(f"listen {' '.join(flags) or 'with no flags'} reaches {expected}", calls == expected, calls)
+for name, send in sends.items():
+    setattr(helper, name, send)
+
 # ------------------------------------------------------------ signature
 
 print("signature")

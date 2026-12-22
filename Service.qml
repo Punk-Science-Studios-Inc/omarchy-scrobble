@@ -41,37 +41,17 @@ Item {
 
   // A bar widget's settings live on its shell.json layout entry, so the
   // service reads its own configuration out of the shared config rather than
-  // keeping a second copy of it.
-  readonly property var settings: settingsEntry()
+  // keeping a second copy of it. Since Omarchy 4.0.3 a third-party plugin gets
+  // a scoped shell that carries only the bar's part of it, as barConfig;
+  // before that it was the whole shellConfig.
+  readonly property var settings: Model.settingsEntry(
+    shell ? shell.shellConfig : null, shell ? shell.barConfig : null, pluginId)
   readonly property bool publishingEnabled: Model.boolSetting(settings.enabled, true)
   readonly property bool publishNostr: Model.boolSetting(settings.publishNostr, true)
   readonly property bool publishListenBrainz: Model.boolSetting(settings.publishListenBrainz, true)
   readonly property bool publishLastFm: Model.boolSetting(settings.publishLastFm, true)
   readonly property string playerFilter: Model.textSetting(settings.playerFilter, "")
   readonly property int settleSeconds: Model.intSetting(settings.settleSeconds, 5, 0, 60)
-
-  function settingsEntry() {
-    var config = shell && shell.shellConfig ? shell.shellConfig : null
-    if (!config) return ({})
-
-    var layout = config.bar && config.bar.layout ? config.bar.layout : null
-    var sections = ["left", "center", "right"]
-    if (layout) {
-      for (var s = 0; s < sections.length; s++) {
-        var entries = layout[sections[s]]
-        if (!Array.isArray(entries)) continue
-        for (var i = 0; i < entries.length; i++) {
-          if (entries[i] && String(entries[i].id || "") === pluginId) return entries[i]
-        }
-      }
-    }
-
-    var plugins = Array.isArray(config.plugins) ? config.plugins : []
-    for (var p = 0; p < plugins.length; p++) {
-      if (plugins[p] && String(plugins[p].id || "") === pluginId) return plugins[p]
-    }
-    return ({})
-  }
 
   // --------------------------------------------------------------- player
 
@@ -236,7 +216,8 @@ Item {
       "--title", title,
       "--album", album,
       "--duration-ms", String(durationMs)
-    ])
+    ].concat(publishListenBrainz ? [] : ["--no-listenbrainz"])
+     .concat(publishLastFm ? [] : ["--no-lastfm"]))
     listenProcess.running = true
   }
 
@@ -560,6 +541,11 @@ Item {
       root.publishedNostr = !!(result.nostr && result.nostr.ok)
       root.publishedListenBrainz = !!(result.listenbrainz && result.listenbrainz.ok)
       root.publishedLastFm = !!(result.lastfm && result.lastfm.ok)
+      // Paused while the helper was still publishing: retract what just landed.
+      if (!root.publishingEnabled) {
+        root.clearStatus()
+        return
+      }
       // A track long past its listen threshold when it was published — a
       // resumed track, or a slow relay — should still be submitted.
       root.maybeSubmitListen()

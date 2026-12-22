@@ -37,6 +37,29 @@ function textSetting(value, fallback) {
   return text === "" ? fallback : text
 }
 
+// Finds this plugin's shell.json entry. `shellConfig` is the whole file, which
+// only Omarchy before 4.0.3 hands to a plugin; `barConfig` is its `bar` part,
+// which is all a later one does. Every layout section is searched rather than
+// a fixed list, because Omarchy adds sections (centerBegin, centerEnd, tray)
+// and an entry that is missed silently turns publishing back on.
+function settingsEntry(shellConfig, barConfig, pluginId) {
+  var bar = shellConfig && shellConfig.bar ? shellConfig.bar : barConfig
+  var layout = bar && bar.layout ? bar.layout : {}
+  for (var section in layout) {
+    var placed = entryById(layout[section], pluginId)
+    if (placed) return placed
+  }
+  return entryById(shellConfig ? shellConfig.plugins : null, pluginId) || {}
+}
+
+function entryById(entries, pluginId) {
+  if (!Array.isArray(entries)) return null
+  for (var i = 0; i < entries.length; i++) {
+    if (entries[i] && String(entries[i].id || "") === pluginId) return entries[i]
+  }
+  return null
+}
+
 // ------------------------------------------------------------------ tracks
 
 function cleanField(value) {
