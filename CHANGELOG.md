@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.3
+
+Ready for Qt 6.12.
+
+- Qualify the palette as `Commons.Color`: Qt 6.12 adds its own `Color` type
+  to QtQuick, which shadows the shell's and is what the marketplace flags as
+  "Needs update"
+
 ## 1.5.2
 
 Only local files ever reach the card's images.
