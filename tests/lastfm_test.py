@@ -102,6 +102,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self._verify_sig(dict(flat)):
             self._reply({"error": "Invalid method signature supplied"}, status=403)
             return
+        # As Last.fm does: only a scrobble takes indexed names.
+        suffix = "[0]" if flat.get("method") == "track.scrobble" else ""
+        if not flat.get(f"artist{suffix}") or not flat.get(f"track{suffix}"):
+            self._reply({"error": 6, "message": "Invalid parameters"}, status=400)
+            return
         self._reply({"scrobbles": {"@attr": {"accepted": 1, "ignored": 0}}})
 
 
@@ -184,11 +189,12 @@ result = helper.lastfm_send(CONFIG, "Ella Fitzgerald", "Blue Skies", "Ella in Be
 check("now-playing is accepted", result["ok"] and result["via"] == "session", result)
 sent = received[-1]
 check("now-playing uses the exact method casing", sent.get("method") == "track.updateNowPlaying", sent.get("method"))
-check("artist is indexed", sent.get("artist[0]") == "Ella Fitzgerald")
-check("track is indexed", sent.get("track[0]") == "Blue Skies")
-check("album maps to album[0]", sent.get("album[0]") == "Ella in Berlin")
-check("duration is in seconds, not ms", sent.get("duration[0]") == "214", sent.get("duration[0]"))
-check("a now-playing carries no timestamp", "timestamp[0]" not in sent)
+check("now-playing sends a bare artist", sent.get("artist") == "Ella Fitzgerald")
+check("now-playing sends a bare track", sent.get("track") == "Blue Skies")
+check("now-playing sends a bare album", sent.get("album") == "Ella in Berlin")
+check("duration is in seconds, not ms", sent.get("duration") == "214", sent.get("duration"))
+check("a now-playing has no indexed names", not any("[" in key for key in sent), sent)
+check("a now-playing carries no timestamp", "timestamp" not in sent)
 check("the session key is sent", sent.get("sk") == "sess-key-lf")
 check("api_sig is present", "api_sig" in sent)
 check("api_key is present", sent.get("api_key") == API_KEY)
@@ -198,6 +204,7 @@ result = helper.lastfm_send(CONFIG, "Ella Fitzgerald", "Blue Skies", "", 214000,
 check("a listen is accepted", result["ok"])
 sent = received[-1]
 check("a listen uses track.scrobble", sent.get("method") == "track.scrobble", sent.get("method"))
+check("a listen indexes its artist and track", sent.get("artist[0]") == "Ella Fitzgerald" and sent.get("track[0]") == "Blue Skies")
 check("a listen carries its timestamp", sent.get("timestamp[0]") == "1700000000")
 check("an empty album is omitted", "album[0]" not in sent)
 
