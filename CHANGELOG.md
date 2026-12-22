@@ -11,9 +11,9 @@ Pausing works again on Omarchy 4.0.3 and later.
   `centerEnd` and `tray`
 - Pass the settings from the bar widget to the service, because Omarchy can
   hand a plugin a copy of them that is one change behind
-- Retract the Nostr status whenever publishing stops: also when you pause just
-  after a track change or while a status is still being published, switch Nostr
-  off, or close the player
+- Retract the Nostr status in more cases: when you pause just after a track
+  change or while a status is still being published, when a relay took it
+  without confirming, when you switch Nostr off, and when the player closes
 - Submit a listen once per play, even if you pause and resume publishing
 - Leave ListenBrainz or Last.fm out of the completed listen when it is
   switched off; before, only the now-playing honoured the switch

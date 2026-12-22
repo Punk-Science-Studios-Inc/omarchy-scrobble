@@ -118,10 +118,19 @@ assert.match(service, /Model\.settingsEntry\(\s*shell \? shell\.shellConfig : nu
 
 // Omarchy can hand the service a barConfig that is one change behind, so what
 // the widget shares has to win, and a click has to share it straight away.
-assert.match(service, /readonly property var settings: widgetSettings \|\| Model\.settingsEntry\(/)
+assert.match(service, /: \(widgetSettings \|\| ownSettings\)/)
 assert.match(widget, /updateEntryInline\(moduleName, entry\)\s*shareSettings\(\)/)
 assert.match(widget, /onSettingsChanged: Qt\.callLater\(shareSettings\)/)
 assert.match(widget, /onServiceChanged: Qt\.callLater\(shareSettings\)/)
+
+// Neither side is known to be current when a widget first reports, so
+// whatever either one has switched off stays off.
+const start = (known, reported) => ({ ...context.startingSettings(known, reported) })
+assert.deepEqual(start({ id: ID, enabled: false }, {}), { id: ID, enabled: false })
+assert.deepEqual(start({ id: ID, playerFilter: "x" }, { enabled: false, playerFilter: "y" }), { id: ID, playerFilter: "x", enabled: false })
+assert.deepEqual(start({ id: ID, publishLastFm: false }, { publishLastFm: true }), { id: ID, publishLastFm: false })
+assert.deepEqual(start(null, { enabled: false }), { enabled: false })
+assert.deepEqual(start(null, undefined), {})
 
 // MPRIS hands over an artist as a string or a list depending on the player.
 assert.equal(context.artistText("Ella Fitzgerald"), "Ella Fitzgerald")

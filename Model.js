@@ -52,6 +52,21 @@ function settingsEntry(shellConfig, barConfig, pluginId) {
   return entryById(shellConfig ? shellConfig.plugins : null, pluginId) || {}
 }
 
+// The settings to start from when a widget first reports to the service and
+// neither is known to be current. `known` is what the service has, or null if
+// it found no entry. Anything either side has switched off stays off: wrongly
+// paused shows in the bar and takes a click, wrongly publishing does not.
+function startingSettings(known, reported) {
+  if (!known) return reported || {}
+  var merged = {}
+  for (var key in known) merged[key] = known[key]
+  var switches = ["enabled", "publishNostr", "publishListenBrainz", "publishLastFm"]
+  for (var i = 0; i < switches.length; i++) {
+    if (reported && !boolSetting(reported[switches[i]], true)) merged[switches[i]] = false
+  }
+  return merged
+}
+
 function entryById(entries, pluginId) {
   if (!Array.isArray(entries)) return null
   for (var i = 0; i < entries.length; i++) {

@@ -46,12 +46,23 @@ Item {
   // before that it was the whole shellConfig.
   //
   // That barConfig can be one change behind: Omarchy copies it before its own
-  // binding has caught up. The bar hands its widgets fresh settings, so once
-  // the widget has passed its own on they take over; without that, a pause can
-  // be missed and the plugin keeps publishing.
+  // binding has caught up. The bar tells its widgets about every change, so
+  // what the widget passes on takes over; without that, a pause can be missed
+  // and the plugin keeps publishing. shellConfig never lags.
   property var widgetSettings: null
-  readonly property var settings: widgetSettings || Model.settingsEntry(
+  readonly property var ownSettings: Model.settingsEntry(
     shell ? shell.shellConfig : null, shell ? shell.barConfig : null, pluginId)
+  readonly property var settings: shell && shell.shellConfig
+    ? ownSettings
+    : (widgetSettings || ownSettings)
+
+  // `changed` says the bar has reported a change to the widget. What a widget
+  // starts out with can be old: Omarchy 4.0.3 rebuilds it from before the last
+  // change when plugins reload.
+  function adoptSettings(next, changed) {
+    if (changed) widgetSettings = next
+    else widgetSettings = Model.startingSettings(widgetSettings || (ownSettings.id ? ownSettings : null), next)
+  }
   readonly property bool publishingEnabled: Model.boolSetting(settings.enabled, true)
   readonly property bool publishNostr: Model.boolSetting(settings.publishNostr, true)
   readonly property bool publishListenBrainz: Model.boolSetting(settings.publishListenBrainz, true)
@@ -197,6 +208,7 @@ Item {
 
     publishing = true
     nowPlayingProcess.pendingSignature = signature
+    nowPlayingProcess.sentNostr = publishNostr
     nowPlayingProcess.command = helperCommand([
       "now-playing",
       "--artist", artist,
@@ -248,6 +260,7 @@ Item {
       return
     }
     nostrStatusUp = false
+    publishedNostr = false
     clearProcess.command = helperCommand(["clear"])
     clearProcess.running = true
   }
@@ -541,6 +554,7 @@ Item {
 
   Process {
     id: nowPlayingProcess
+    property bool sentNostr: false
     property string pendingSignature: ""
     running: false
     command: []
@@ -549,6 +563,12 @@ Item {
     onExited: function(exitCode) {
       root.publishing = false
       var result = root.parseResult(nowPlayingOut.text)
+      // A relay can take the status and still not confirm it in time, so
+      // having sent it is enough to count it as up.
+      if (sentNostr && (!result || (result.nostr && result.nostr.relays))) {
+        root.nostrStatusUp = true
+        if (!root.publishingEnabled || !root.publishNostr) root.retractNostrStatus()
+      }
       if (exitCode !== 0 || !result) {
         root.lastError = root.briefly(nowPlayingErr.text || "Could not reach the scrobble helper")
         return
@@ -559,16 +579,14 @@ Item {
       }
       root.lastError = ""
       root.publishedSignature = pendingSignature
-      root.publishedNostr = !!(result.nostr && result.nostr.ok)
-      if (root.publishedNostr) root.nostrStatusUp = true
+      root.publishedNostr = root.publishNostr && !!(result.nostr && result.nostr.ok)
       root.publishedListenBrainz = !!(result.listenbrainz && result.listenbrainz.ok)
       root.publishedLastFm = !!(result.lastfm && result.lastfm.ok)
-      // Paused while the helper was still publishing: retract what just landed.
+      // Paused while the helper was still publishing.
       if (!root.publishingEnabled) {
         root.clearStatus()
         return
       }
-      if (!root.publishNostr) root.retractNostrStatus()
       // A track long past its listen threshold when it was published — a
       // resumed track, or a slow relay — should still be submitted.
       root.maybeSubmitListen()
