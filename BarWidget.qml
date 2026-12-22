@@ -3,6 +3,7 @@ import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -142,7 +143,7 @@ BarWidget {
     // Accent while something is genuinely being published, plain foreground
     // when idle, faded when publishing is off — readable at a glance.
     color: root.live
-      ? Color.accent
+      ? Commons.Color.accent
       : (root.publishingEnabled ? root.bar.barForeground : Qt.darker(root.bar.barForeground, 1.6))
     opacity: root.publishingEnabled ? 1 : 0.55
     font.family: root.bar.fontFamily
@@ -494,7 +495,7 @@ BarWidget {
         ]
         value: root.activeTab
         foreground: root.bar.foreground
-        accent: Color.accent
+        accent: Commons.Color.accent
         fontFamily: root.bar.fontFamily
         fontSize: Style.font.bodySmall
         focusable: false
@@ -696,7 +697,7 @@ BarWidget {
             height: width
             radius: width / 2
             anchors.verticalCenter: parent.verticalCenter
-            color: root.live ? Color.accent : Qt.darker(root.bar.foreground, 2)
+            color: root.live ? Commons.Color.accent : Qt.darker(root.bar.foreground, 2)
           }
 
           Text {
