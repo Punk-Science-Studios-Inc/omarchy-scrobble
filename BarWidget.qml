@@ -125,7 +125,18 @@ BarWidget {
     settings = entry
     if (bar && bar.shell && typeof bar.shell.updateEntryInline === "function")
       bar.shell.updateEntryInline(moduleName, entry)
+    shareSettings()
   }
+
+  // The service's own view of shell.json can lag a change behind, so it takes
+  // its settings from here. Deferred when the host is what changed them,
+  // because it sets `bar` before `settings`: sharing in between would switch a
+  // paused service back on.
+  function shareSettings() {
+    if (service) service.widgetSettings = settings
+  }
+  onSettingsChanged: Qt.callLater(shareSettings)
+  onServiceChanged: Qt.callLater(shareSettings)
 
   function togglePublishing() {
     updateSetting("enabled", !publishingEnabled)

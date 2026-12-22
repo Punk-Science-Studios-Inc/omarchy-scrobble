@@ -116,6 +116,13 @@ for (const bar of [undefined, null, {}, { layout: null }, { layout: { right: nul
 // The service must hand over both, or one side of 4.0.3 loses its settings.
 assert.match(service, /Model\.settingsEntry\(\s*shell \? shell\.shellConfig : null, shell \? shell\.barConfig : null, pluginId\)/)
 
+// Omarchy can hand the service a barConfig that is one change behind, so what
+// the widget shares has to win, and a click has to share it straight away.
+assert.match(service, /readonly property var settings: widgetSettings \|\| Model\.settingsEntry\(/)
+assert.match(widget, /updateEntryInline\(moduleName, entry\)\s*shareSettings\(\)/)
+assert.match(widget, /onSettingsChanged: Qt\.callLater\(shareSettings\)/)
+assert.match(widget, /onServiceChanged: Qt\.callLater\(shareSettings\)/)
+
 // MPRIS hands over an artist as a string or a list depending on the player.
 assert.equal(context.artistText("Ella Fitzgerald"), "Ella Fitzgerald")
 assert.equal(context.artistText(["Ella Fitzgerald", "Louis Armstrong"]), "Ella Fitzgerald, Louis Armstrong")

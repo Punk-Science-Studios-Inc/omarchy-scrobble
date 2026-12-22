@@ -9,8 +9,12 @@ Pausing works again on Omarchy 4.0.3 and later.
   player filter and the settle delay were all stuck at their defaults
 - Find the widget in every bar section, including the newer `centerBegin`,
   `centerEnd` and `tray`
-- Retract a status that lands after you pause, when the helper was already
-  publishing it
+- Pass the settings from the bar widget to the service, because Omarchy can
+  hand a plugin a copy of them that is one change behind
+- Retract the Nostr status whenever publishing stops: also when you pause just
+  after a track change or while a status is still being published, switch Nostr
+  off, or close the player
+- Submit a listen once per play, even if you pause and resume publishing
 - Leave ListenBrainz or Last.fm out of the completed listen when it is
   switched off; before, only the now-playing honoured the switch
 

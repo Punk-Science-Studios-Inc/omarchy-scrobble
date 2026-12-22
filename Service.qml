@@ -44,7 +44,13 @@ Item {
   // keeping a second copy of it. Since Omarchy 4.0.3 a third-party plugin gets
   // a scoped shell that carries only the bar's part of it, as barConfig;
   // before that it was the whole shellConfig.
-  readonly property var settings: Model.settingsEntry(
+  //
+  // That barConfig can be one change behind: Omarchy copies it before its own
+  // binding has caught up. The bar hands its widgets fresh settings, so once
+  // the widget has passed its own on they take over; without that, a pause can
+  // be missed and the plugin keeps publishing.
+  property var widgetSettings: null
+  readonly property var settings: widgetSettings || Model.settingsEntry(
     shell ? shell.shellConfig : null, shell ? shell.barConfig : null, pluginId)
   readonly property bool publishingEnabled: Model.boolSetting(settings.enabled, true)
   readonly property bool publishNostr: Model.boolSetting(settings.publishNostr, true)
@@ -121,6 +127,10 @@ Item {
   property bool publishedNostr: false
   property bool publishedListenBrainz: false
   property bool publishedLastFm: false
+  // Whether a status of ours may still be up on Nostr. Unlike publishedNostr
+  // it outlives a track change, so there is still something to retract when
+  // publishing stops before the next track is out.
+  property bool nostrStatusUp: false
   property string lastError: ""
 
   property var profile: null
@@ -222,13 +232,22 @@ Item {
   }
 
   function clearStatus() {
-    if (!configured || publishedSignature === "" || clearProcess.running) return
     publishedSignature = ""
-    listenedSignature = ""
     publishedNostr = false
     publishedListenBrainz = false
     publishedLastFm = false
-    if (!publishNostr) return
+    retractNostrStatus()
+  }
+
+  function retractNostrStatus() {
+    if (!configured || !nostrStatusUp) return
+    // A status can land while an earlier one is still being cleared; the
+    // process comes back here when it exits.
+    if (clearProcess.running) {
+      clearProcess.again = true
+      return
+    }
+    nostrStatusUp = false
     clearProcess.command = helperCommand(["clear"])
     clearProcess.running = true
   }
@@ -472,6 +491,8 @@ Item {
     }
   }
 
+  onPublishNostrChanged: if (!publishNostr) retractNostrStatus()
+
   onShellChanged: if (shell) Qt.callLater(function() { root.refreshProfile(false); root.refreshState() })
 
   Component.onCompleted: if (shell) Qt.callLater(function() { root.refreshProfile(false); root.refreshState() })
@@ -503,7 +524,7 @@ Item {
     id: idleTimer
     interval: 20000
     repeat: false
-    running: root.publishedSignature !== "" && (!root.playing || !root.hasTrack)
+    running: (root.publishedSignature !== "" || root.nostrStatusUp) && (!root.playing || !root.hasTrack)
     onTriggered: root.clearStatus()
   }
 
@@ -539,6 +560,7 @@ Item {
       root.lastError = ""
       root.publishedSignature = pendingSignature
       root.publishedNostr = !!(result.nostr && result.nostr.ok)
+      if (root.publishedNostr) root.nostrStatusUp = true
       root.publishedListenBrainz = !!(result.listenbrainz && result.listenbrainz.ok)
       root.publishedLastFm = !!(result.lastfm && result.lastfm.ok)
       // Paused while the helper was still publishing: retract what just landed.
@@ -546,6 +568,7 @@ Item {
         root.clearStatus()
         return
       }
+      if (!root.publishNostr) root.retractNostrStatus()
       // A track long past its listen threshold when it was published — a
       // resumed track, or a slow relay — should still be submitted.
       root.maybeSubmitListen()
@@ -568,9 +591,16 @@ Item {
 
   Process {
     id: clearProcess
+    property bool again: false
     running: false
     command: []
     stdout: StdioCollector { waitForEnd: true }
+    onExited: function(exitCode) {
+      if (!again) return
+      again = false
+      // Resumed in the meantime: the status that landed is meant to be up.
+      if (!root.publishingEnabled || !root.publishNostr || !root.playing) root.retractNostrStatus()
+    }
   }
 
   Process {
@@ -695,6 +725,7 @@ Item {
       root.listenedSignature = ""
       root.publishedNostr = false
       root.publishedListenBrainz = false
+      root.nostrStatusUp = false
       root.signingMode = "none"
       root.lastError = ""
       root.refreshProfile(true)
