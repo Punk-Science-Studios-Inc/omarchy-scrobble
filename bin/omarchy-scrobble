@@ -2677,26 +2677,30 @@ def cmd_listen(args, config) -> int:
     if not artist or not title:
         return emit({"ok": False, "error": "a listen needs both an artist and a title"})
 
-    outcome_lb = listenbrainz_send(
-        config,
-        artist,
-        title,
-        (args.album or "").strip(),
-        args.duration_ms,
-        False,
-        listened_at=args.listened_at or None,
-        timeout=args.timeout,
-    )
-    outcome_lf = lastfm_send(
-        config,
-        artist,
-        title,
-        (args.album or "").strip(),
-        args.duration_ms,
-        False,
-        listened_at=args.listened_at or None,
-        timeout=args.timeout,
-    )
+    outcome_lb = {"ok": False, "skipped": True}
+    if not args.no_listenbrainz:
+        outcome_lb = listenbrainz_send(
+            config,
+            artist,
+            title,
+            (args.album or "").strip(),
+            args.duration_ms,
+            False,
+            listened_at=args.listened_at or None,
+            timeout=args.timeout,
+        )
+    outcome_lf = {"ok": False, "skipped": True}
+    if not args.no_lastfm:
+        outcome_lf = lastfm_send(
+            config,
+            artist,
+            title,
+            (args.album or "").strip(),
+            args.duration_ms,
+            False,
+            listened_at=args.listened_at or None,
+            timeout=args.timeout,
+        )
     ok = bool(outcome_lb.get("ok") or outcome_lf.get("ok"))
     return emit({"ok": ok, "listenbrainz": outcome_lb, "lastfm": outcome_lf})
 
@@ -3096,6 +3100,8 @@ def build_parser() -> argparse.ArgumentParser:
     listen.add_argument("--album", default="")
     listen.add_argument("--duration-ms", type=int, default=0, dest="duration_ms")
     listen.add_argument("--listened-at", type=int, default=0, dest="listened_at")
+    listen.add_argument("--no-listenbrainz", action="store_true")
+    listen.add_argument("--no-lastfm", action="store_true")
     listen.set_defaults(handler=cmd_listen)
 
     clear = subparsers.add_parser("clear", help="clear the NIP-38 status")

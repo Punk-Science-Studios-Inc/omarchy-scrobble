@@ -41,37 +41,34 @@ Item {
 
   // A bar widget's settings live on its shell.json layout entry, so the
   // service reads its own configuration out of the shared config rather than
-  // keeping a second copy of it.
-  readonly property var settings: settingsEntry()
+  // keeping a second copy of it. Since Omarchy 4.0.3 a third-party plugin gets
+  // a scoped shell that carries only the bar's part of it, as barConfig;
+  // before that it was the whole shellConfig.
+  //
+  // That barConfig can be one change behind: Omarchy copies it before its own
+  // binding has caught up. The bar tells its widgets about every change, so
+  // what the widget passes on takes over; without that, a pause can be missed
+  // and the plugin keeps publishing. shellConfig never lags.
+  property var widgetSettings: null
+  readonly property var ownSettings: Model.settingsEntry(
+    shell ? shell.shellConfig : null, shell ? shell.barConfig : null, pluginId)
+  readonly property var settings: shell && shell.shellConfig
+    ? ownSettings
+    : (widgetSettings || ownSettings)
+
+  // `changed` says the bar has reported a change to the widget. What a widget
+  // starts out with can be old: Omarchy 4.0.3 rebuilds it from before the last
+  // change when plugins reload.
+  function adoptSettings(next, changed) {
+    if (changed) widgetSettings = next
+    else widgetSettings = Model.startingSettings(widgetSettings || (ownSettings.id ? ownSettings : null), next)
+  }
   readonly property bool publishingEnabled: Model.boolSetting(settings.enabled, true)
   readonly property bool publishNostr: Model.boolSetting(settings.publishNostr, true)
   readonly property bool publishListenBrainz: Model.boolSetting(settings.publishListenBrainz, true)
   readonly property bool publishLastFm: Model.boolSetting(settings.publishLastFm, true)
   readonly property string playerFilter: Model.textSetting(settings.playerFilter, "")
   readonly property int settleSeconds: Model.intSetting(settings.settleSeconds, 5, 0, 60)
-
-  function settingsEntry() {
-    var config = shell && shell.shellConfig ? shell.shellConfig : null
-    if (!config) return ({})
-
-    var layout = config.bar && config.bar.layout ? config.bar.layout : null
-    var sections = ["left", "center", "right"]
-    if (layout) {
-      for (var s = 0; s < sections.length; s++) {
-        var entries = layout[sections[s]]
-        if (!Array.isArray(entries)) continue
-        for (var i = 0; i < entries.length; i++) {
-          if (entries[i] && String(entries[i].id || "") === pluginId) return entries[i]
-        }
-      }
-    }
-
-    var plugins = Array.isArray(config.plugins) ? config.plugins : []
-    for (var p = 0; p < plugins.length; p++) {
-      if (plugins[p] && String(plugins[p].id || "") === pluginId) return plugins[p]
-    }
-    return ({})
-  }
 
   // --------------------------------------------------------------- player
 
@@ -141,6 +138,10 @@ Item {
   property bool publishedNostr: false
   property bool publishedListenBrainz: false
   property bool publishedLastFm: false
+  // Whether a status of ours may still be up on Nostr. Unlike publishedNostr
+  // it outlives a track change, so there is still something to retract when
+  // publishing stops before the next track is out.
+  property bool nostrStatusUp: false
   property string lastError: ""
 
   property var profile: null
@@ -207,6 +208,7 @@ Item {
 
     publishing = true
     nowPlayingProcess.pendingSignature = signature
+    nowPlayingProcess.sentNostr = publishNostr
     nowPlayingProcess.command = helperCommand([
       "now-playing",
       "--artist", artist,
@@ -236,18 +238,29 @@ Item {
       "--title", title,
       "--album", album,
       "--duration-ms", String(durationMs)
-    ])
+    ].concat(publishListenBrainz ? [] : ["--no-listenbrainz"])
+     .concat(publishLastFm ? [] : ["--no-lastfm"]))
     listenProcess.running = true
   }
 
   function clearStatus() {
-    if (!configured || publishedSignature === "" || clearProcess.running) return
     publishedSignature = ""
-    listenedSignature = ""
     publishedNostr = false
     publishedListenBrainz = false
     publishedLastFm = false
-    if (!publishNostr) return
+    retractNostrStatus()
+  }
+
+  function retractNostrStatus() {
+    if (!configured || !nostrStatusUp) return
+    // A status can land while an earlier one is still being cleared; the
+    // process comes back here when it exits.
+    if (clearProcess.running) {
+      clearProcess.again = true
+      return
+    }
+    nostrStatusUp = false
+    publishedNostr = false
     clearProcess.command = helperCommand(["clear"])
     clearProcess.running = true
   }
@@ -491,6 +504,8 @@ Item {
     }
   }
 
+  onPublishNostrChanged: if (!publishNostr) retractNostrStatus()
+
   onShellChanged: if (shell) Qt.callLater(function() { root.refreshProfile(false); root.refreshState() })
 
   Component.onCompleted: if (shell) Qt.callLater(function() { root.refreshProfile(false); root.refreshState() })
@@ -522,7 +537,7 @@ Item {
     id: idleTimer
     interval: 20000
     repeat: false
-    running: root.publishedSignature !== "" && (!root.playing || !root.hasTrack)
+    running: (root.publishedSignature !== "" || root.nostrStatusUp) && (!root.playing || !root.hasTrack)
     onTriggered: root.clearStatus()
   }
 
@@ -539,6 +554,7 @@ Item {
 
   Process {
     id: nowPlayingProcess
+    property bool sentNostr: false
     property string pendingSignature: ""
     running: false
     command: []
@@ -547,6 +563,12 @@ Item {
     onExited: function(exitCode) {
       root.publishing = false
       var result = root.parseResult(nowPlayingOut.text)
+      // A relay can take the status and still not confirm it in time, so
+      // having sent it is enough to count it as up.
+      if (sentNostr && (!result || (result.nostr && result.nostr.relays))) {
+        root.nostrStatusUp = true
+        if (!root.publishingEnabled || !root.publishNostr) root.retractNostrStatus()
+      }
       if (exitCode !== 0 || !result) {
         root.lastError = root.briefly(nowPlayingErr.text || "Could not reach the scrobble helper")
         return
@@ -557,9 +579,14 @@ Item {
       }
       root.lastError = ""
       root.publishedSignature = pendingSignature
-      root.publishedNostr = !!(result.nostr && result.nostr.ok)
+      root.publishedNostr = root.publishNostr && !!(result.nostr && result.nostr.ok)
       root.publishedListenBrainz = !!(result.listenbrainz && result.listenbrainz.ok)
       root.publishedLastFm = !!(result.lastfm && result.lastfm.ok)
+      // Paused while the helper was still publishing.
+      if (!root.publishingEnabled) {
+        root.clearStatus()
+        return
+      }
       // A track long past its listen threshold when it was published — a
       // resumed track, or a slow relay — should still be submitted.
       root.maybeSubmitListen()
@@ -582,9 +609,16 @@ Item {
 
   Process {
     id: clearProcess
+    property bool again: false
     running: false
     command: []
     stdout: StdioCollector { waitForEnd: true }
+    onExited: function(exitCode) {
+      if (!again) return
+      again = false
+      // Resumed in the meantime: the status that landed is meant to be up.
+      if (!root.publishingEnabled || !root.publishNostr || !root.playing) root.retractNostrStatus()
+    }
   }
 
   Process {
@@ -709,6 +743,7 @@ Item {
       root.listenedSignature = ""
       root.publishedNostr = false
       root.publishedListenBrainz = false
+      root.nostrStatusUp = false
       root.signingMode = "none"
       root.lastError = ""
       root.refreshProfile(true)

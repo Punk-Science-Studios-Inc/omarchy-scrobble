@@ -118,14 +118,40 @@ BarWidget {
 
   // ------------------------------------------------------------- settings
 
+  // Omarchy keeps the running service when it updates the plugin, so until the
+  // shell restarts this widget can face one from before 1.5.4. That one may
+  // have found no settings at all, and must not be copied from.
+  readonly property bool serviceAdopts: !!service && typeof service.adoptSettings === "function"
+
   function updateSetting(name, value) {
+    // The service has the settings in effect; this widget's own can be old.
+    var current = serviceAdopts ? service.settings : settings
     var entry = { id: moduleName }
-    for (var key in settings) if (key !== "id") entry[key] = settings[key]
+    for (var key in current) if (key !== "id") entry[key] = current[key]
     entry[name] = value
     settings = entry
+    sawChange = true
     if (bar && bar.shell && typeof bar.shell.updateEntryInline === "function")
       bar.shell.updateEntryInline(moduleName, entry)
+    shareSettings()
   }
+
+  // The service's own view of shell.json can lag a change behind, so it takes
+  // changes from here. Deferred when the host is what set them, because it
+  // sets `bar` before `settings`: sharing in between would switch a paused
+  // service back on.
+  property string firstSettings: ""
+  property bool sawChange: false
+
+  function shareSettings() {
+    if (!serviceAdopts) return
+    var text = JSON.stringify(settings || {})
+    if (firstSettings === "") firstSettings = text
+    else if (text !== firstSettings) sawChange = true
+    service.adoptSettings(settings, sawChange)
+  }
+  onSettingsChanged: Qt.callLater(shareSettings)
+  onServiceChanged: Qt.callLater(shareSettings)
 
   function togglePublishing() {
     updateSetting("enabled", !publishingEnabled)

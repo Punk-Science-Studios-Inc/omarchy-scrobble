@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.5.4
+
+Pausing works again on Omarchy 4.0.3 and later. Restart the Omarchy shell after
+updating: it keeps the old service running until then, and pausing won't work.
+
+- Read the bar settings from `shell.barConfig`: since 4.0.3 a plugin no longer
+  sees `shell.shellConfig`, so the on/off switch, the per-service toggles, the
+  player filter and the settle delay were all stuck at their defaults
+- Find the widget in every bar section, including the newer `centerBegin`,
+  `centerEnd` and `tray`
+- Pass the settings from the bar widget to the service, because Omarchy can
+  hand a plugin a copy of them that is one change behind
+- Retract the Nostr status in more cases: when you pause just after a track
+  change or while a status is still being published, when a relay took it
+  without confirming, when you switch Nostr off, and when the player closes
+- Submit a listen once per play, even if you pause and resume publishing
+- Leave ListenBrainz or Last.fm out of the completed listen when it is
+  switched off; before, only the now-playing honoured the switch
+
 ## 1.5.3
 
 Ready for Qt 6.12.

@@ -37,6 +37,44 @@ function textSetting(value, fallback) {
   return text === "" ? fallback : text
 }
 
+// Finds this plugin's shell.json entry. `shellConfig` is the whole file, which
+// only Omarchy before 4.0.3 hands to a plugin; `barConfig` is its `bar` part,
+// which is all a later one does. Every layout section is searched rather than
+// a fixed list, because Omarchy adds sections (centerBegin, centerEnd, tray)
+// and an entry that is missed silently turns publishing back on.
+function settingsEntry(shellConfig, barConfig, pluginId) {
+  var bar = shellConfig && shellConfig.bar ? shellConfig.bar : barConfig
+  var layout = bar && bar.layout ? bar.layout : {}
+  for (var section in layout) {
+    var placed = entryById(layout[section], pluginId)
+    if (placed) return placed
+  }
+  return entryById(shellConfig ? shellConfig.plugins : null, pluginId) || {}
+}
+
+// The settings to start from when a widget first reports to the service and
+// neither is known to be current. `known` is what the service has, or null if
+// it found no entry. Anything either side has switched off stays off: wrongly
+// paused shows in the bar and takes a click, wrongly publishing does not.
+function startingSettings(known, reported) {
+  if (!known) return reported || {}
+  var merged = {}
+  for (var key in known) merged[key] = known[key]
+  var switches = ["enabled", "publishNostr", "publishListenBrainz", "publishLastFm"]
+  for (var i = 0; i < switches.length; i++) {
+    if (reported && !boolSetting(reported[switches[i]], true)) merged[switches[i]] = false
+  }
+  return merged
+}
+
+function entryById(entries, pluginId) {
+  if (!Array.isArray(entries)) return null
+  for (var i = 0; i < entries.length; i++) {
+    if (entries[i] && String(entries[i].id || "") === pluginId) return entries[i]
+  }
+  return null
+}
+
 // ------------------------------------------------------------------ tracks
 
 function cleanField(value) {
