@@ -1696,14 +1696,18 @@ def lastfm_submit(session: dict, config: dict, entries: list, now_playing: bool,
         "sk": session["sessionKey"],
     }
     for index, entry in enumerate(entries):
-        params[f"artist[{index}]"] = entry["artist"]
-        params[f"track[{index}]"] = entry["title"]
+        # Only track.scrobble takes a batch; track.updateNowPlaying wants the
+        # bare names. ListenBrainz's compatible endpoint takes indexed ones
+        # for both, so it is no guide here.
+        suffix = "" if now_playing else f"[{index}]"
+        params[f"artist{suffix}"] = entry["artist"]
+        params[f"track{suffix}"] = entry["title"]
         if entry.get("album"):
-            params[f"album[{index}]"] = entry["album"]
+            params[f"album{suffix}"] = entry["album"]
         if entry.get("duration"):
-            params[f"duration[{index}]"] = str(int(entry["duration"]))
+            params[f"duration{suffix}"] = str(int(entry["duration"]))
         if not now_playing:
-            params[f"timestamp[{index}]"] = str(int(entry["listened_at"]))
+            params[f"timestamp{suffix}"] = str(int(entry["listened_at"]))
 
     try:
         lastfm_call(

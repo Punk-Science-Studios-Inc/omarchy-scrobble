@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.5
+
+Last.fm shows what you are playing now.
+
+- Send the now-playing with the bare field names Last.fm expects for it; the
+  indexed ones it was sent with are only for a completed listen
+
 ## 1.5.4
 
 Pausing works again on Omarchy 4.0.3 and later. Restart the Omarchy shell after
