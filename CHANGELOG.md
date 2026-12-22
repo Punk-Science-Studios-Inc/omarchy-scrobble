@@ -2,7 +2,8 @@
 
 ## 1.5.4
 
-Pausing works again on Omarchy 4.0.3 and later.
+Pausing works again on Omarchy 4.0.3 and later. Restart the Omarchy shell after
+updating: it keeps the old service running until then, and pausing won't work.
 
 - Read the bar settings from `shell.barConfig`: since 4.0.3 a plugin no longer
   sees `shell.shellConfig`, so the on/off switch, the per-service toggles, the

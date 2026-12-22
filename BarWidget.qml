@@ -118,9 +118,14 @@ BarWidget {
 
   // ------------------------------------------------------------- settings
 
+  // Omarchy keeps the running service when it updates the plugin, so until the
+  // shell restarts this widget can face one from before 1.5.4. That one may
+  // have found no settings at all, and must not be copied from.
+  readonly property bool serviceAdopts: !!service && typeof service.adoptSettings === "function"
+
   function updateSetting(name, value) {
     // The service has the settings in effect; this widget's own can be old.
-    var current = service ? service.settings : settings
+    var current = serviceAdopts ? service.settings : settings
     var entry = { id: moduleName }
     for (var key in current) if (key !== "id") entry[key] = current[key]
     entry[name] = value
@@ -139,7 +144,7 @@ BarWidget {
   property bool sawChange: false
 
   function shareSettings() {
-    if (!service) return
+    if (!serviceAdopts) return
     var text = JSON.stringify(settings || {})
     if (firstSettings === "") firstSettings = text
     else if (text !== firstSettings) sawChange = true

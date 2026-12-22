@@ -120,6 +120,10 @@ assert.match(service, /Model\.settingsEntry\(\s*shell \? shell\.shellConfig : nu
 // the widget shares has to win, and a click has to share it straight away.
 assert.match(service, /: \(widgetSettings \|\| ownSettings\)/)
 assert.match(widget, /updateEntryInline\(moduleName, entry\)\s*shareSettings\(\)/)
+// A service from before 1.5.4 outlives the update; copying its empty settings
+// would erase the user's from shell.json.
+assert.match(widget, /var current = serviceAdopts \? service\.settings : settings/)
+assert.match(widget, /if \(!serviceAdopts\) return/)
 assert.match(widget, /onSettingsChanged: Qt\.callLater\(shareSettings\)/)
 assert.match(widget, /onServiceChanged: Qt\.callLater\(shareSettings\)/)
 
