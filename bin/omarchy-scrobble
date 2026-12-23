@@ -70,6 +70,7 @@ MAX_AVATAR_BYTES = 4 * 1024 * 1024
 MAX_AVATAR_REDIRECTS = 5
 MAX_ART_CACHE_BYTES = 32 * 1024 * 1024        # all cached covers together
 MAX_ART_CACHE_FILES = 256                     # and how many of them there may be
+IMAGE_CACHE_LOCK_SECONDS = 5                  # a stuck helper must not hang the others
 MAX_HTTP_RESPONSE_BYTES = 1024 * 1024        # 1 MiB cap on any HTTP response we parse
 MAX_WS_PAYLOAD_BYTES = 256 * 1024             # 256 KiB cap on any WebSocket frame payload
 MAX_WS_HANDSHAKE_BYTES = 16 * 1024            # 16 KiB cap on relay handshake headers
@@ -111,7 +112,7 @@ def cache_dir() -> str:
 # recently played first: every play bumps the file's mtime, so what is played
 # often stays without keeping any play history. Room is made before a cover is
 # written, so the limit holds at all times, not just after a clean-up. Only
-# the current profile picture is kept.
+# the current profile picture is kept, plus a new one while it replaces it.
 
 
 @contextlib.contextmanager
@@ -125,7 +126,15 @@ def _image_cache_lock():
         os.path.join(cache_dir(), ".lock"), os.O_RDWR | os.O_CREAT | NOFOLLOW | CLOEXEC, 0o600
     )
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        deadline = time.monotonic() + IMAGE_CACHE_LOCK_SECONDS
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ValueError("the image cache is busy") from None
+                time.sleep(0.02)
         yield
     finally:
         os.close(descriptor)
@@ -183,7 +192,7 @@ def cached_art(digest: str) -> str:
             if not name.startswith(f"art-{digest}.") or name.endswith(".part"):
                 continue
             path = os.path.join(cache_dir(), name)
-            if os.path.islink(path) or not os.path.isfile(path):
+            if os.path.islink(path) or not os.path.isfile(path) or not os.path.getsize(path):
                 continue
             os.utime(path)
             _prune_image_cache(keep=path)
@@ -206,12 +215,15 @@ def store_image(prefix: str, digest: str, extension: str, blob: bytes) -> str:
         except BaseException:
             _discard(temporary)
             raise
-        if prefix == "avatar":
-            for name in os.listdir(cache_dir()):
-                path = os.path.join(cache_dir(), name)
-                if name.startswith("avatar-") and path != target:
-                    _discard(path)
         return target
+
+
+def discard_other_avatars(keep: str):
+    """Delete every cached profile picture but `keep`."""
+    with _image_cache_lock():
+        for name in os.listdir(cache_dir()):
+            if name.startswith("avatar-") and name != os.path.basename(keep):
+                _discard(os.path.join(cache_dir(), name))
 
 
 def _open_private_file(path: str, flags: int, require_private_mode: bool = True):
@@ -1977,6 +1989,11 @@ def _download_image(url: str, *, prefix: str) -> str:
     if not blob:
         raise ValueError("image response is empty")
 
+    if not _looks_like_image(content_type, blob):
+        # Cached covers are reused, so an error page served as a success must
+        # not take the cover's place.
+        raise ValueError("response is not an image")
+
     extension = {
         "image/png": ".png",
         "image/jpeg": ".jpg",
@@ -1988,12 +2005,25 @@ def _download_image(url: str, *, prefix: str) -> str:
     return store_image(prefix, _url_digest(url), extension, blob)
 
 
+def _looks_like_image(content_type: str, blob: bytes) -> bool:
+    head = blob[:4096].lstrip().lower()
+    if head.startswith((b"<", b"\xef\xbb\xbf<")):
+        return b"<svg" in head and b"<html" not in head
+    return content_type.lower().startswith("image/") or blob.startswith(
+        (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF8", b"RIFF")
+    )
+
+
 def _url_digest(url: str) -> str:
     return hashlib.sha256(url.encode()).hexdigest()[:16]
 
 
 def download_avatar(url: str) -> str:
-    """Cache the profile picture locally so QML can point an Image at a file."""
+    """Cache the profile picture locally so QML can point an Image at a file.
+
+    The one the cached profile names stays until its replacement is recorded.
+    """
+    discard_other_avatars(str(load_cached_profile().get("avatarPath") or ""))
     return _download_image(url, prefix="avatar")
 
 
@@ -2723,6 +2753,11 @@ def cmd_profile(args, config) -> int:
             profile["avatarError"] = str(error)
 
     store_cached_profile(profile)
+    if profile["avatarPath"]:
+        try:
+            discard_other_avatars(profile["avatarPath"])
+        except (OSError, ValueError):
+            pass  # the next refresh tries again
     return emit({"ok": True, "cached": False, "mode": mode, **profile})
 
 

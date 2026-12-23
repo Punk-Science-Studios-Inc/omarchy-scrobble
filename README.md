@@ -332,7 +332,9 @@ bin/omarchy-scrobble doctor
   your Nostr profile picture, and recently played album art,
   in the paths listed under [Remove it](#remove-it). The art is limited to
   32 MiB and 256 covers; the least recently played ones are deleted to make
-  room, and only the current profile picture is kept.
+  room, and only the current profile picture is kept. A cover downloaded once
+  is reused for the same address, so a stream that changes the picture behind
+  one fixed address can keep showing the first.
 - **Writes** its own entry in `~/.config/omarchy/shell.json` when you toggle
   publishing from the card — the standard mechanism every bar widget uses for
   its own settings, and only on a click. It does not touch anything else in

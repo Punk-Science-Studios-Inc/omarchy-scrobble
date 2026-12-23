@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import urllib.error
 from importlib.machinery import SourceFileLoader
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -255,7 +256,7 @@ for label, bad in [
         check(f"fetch-art refuses a {label} url", True)
 
 # Redirects to the png are followed after each hop is revalidated — the
-# redirected url is what lands in the cache and the digest.
+# cover is cached under the requested url, so it is found again.
 redirects_seen = []
 saved_validate = helper.validate_avatar_url
 saved_opener = helper._avatar_opener
@@ -375,12 +376,121 @@ helper.store_image("art", "b", ".png", b"x" * 900)
 check("evicting never reaches outside the cache", os.path.exists(outside))
 
 fresh_cache()
-helper.store_image("avatar", "one", ".png", b"1")
+one = helper.store_image("avatar", "one", ".png", b"1")
 put("a", 900, 0)
-helper.store_image("avatar", "two", ".png", b"2")
+two = helper.store_image("avatar", "two", ".png", b"2")
 put("b", 900, 0)
+check("the old profile picture stays until the new one is recorded",
+      os.path.exists(one) and os.path.exists(two))
+helper.discard_other_avatars(two)
 check("only the current profile picture is kept, and covers do not evict it",
       cached_names("avatar-") == ["avatar-two.png"], cached_names("avatar-"))
+
+# Reuse: the second play must not touch the network, also after a redirect.
+fresh_cache()
+helper.MAX_ART_CACHE_BYTES = 10_000
+requests = []
+
+
+class HopOpener:
+    def __init__(self, replies):
+        self.replies = replies
+
+    def open(self, request, timeout=None):
+        requests.append(request.full_url)
+        reply = self.replies.pop(0)
+        if isinstance(reply, str):
+            raise urllib.error.HTTPError(request.full_url, 302, "moved", {"Location": reply}, None)
+        return reply
+
+
+def fetch(url, replies):
+    saved = helper.validate_avatar_url, helper._avatar_opener
+    helper.validate_avatar_url = lambda value: "203.0.113.7"
+    helper._avatar_opener = lambda address: HopOpener(replies)
+    try:
+        return helper.download_art(url)
+    finally:
+        helper.validate_avatar_url, helper._avatar_opener = saved
+
+
+first = fetch("https://covers.example/r", ["https://cdn.example/r?token=1", FakeResponse(small)])
+check("a redirected cover is followed", len(requests) == 2, requests)
+check("a cover played again is not downloaded again",
+      fetch("https://covers.example/r", []) == first and len(requests) == 2, requests)
+
+page = b"<!doctype html><html><svg></svg>sign in</html>"
+for label, reply in [("a page", FakeResponse(page, "text/html")),
+                     ("a page labelled as an image", FakeResponse(page, "image/png")),
+                     ("plain text", FakeResponse(b"not found", "text/plain"))]:
+    try:
+        fetch("https://covers.example/bad", [reply])
+        check(f"{label} is not cached as a cover", False, "no error raised")
+    except ValueError:
+        check(f"{label} is not cached as a cover", True)
+check("the cover loads once the server recovers",
+      fetch("https://covers.example/bad", [FakeResponse(small)]) != "")
+check("an svg cover is accepted",
+      fetch("https://covers.example/v", [FakeResponse(b"<?xml version='1.0'?><svg/>", "image/svg+xml")]) != "")
+
+open(first, "wb").close()
+check("an empty cached file is downloaded again",
+      os.path.getsize(fetch("https://covers.example/r", [FakeResponse(small)])) > 0)
+
+# Embedded art is reused without reading the tags again.
+track = write_file("reuse.mp3", id3_tag(3, b"") + b"\x00" * 64)
+info = os.stat(track)
+digest = helper.hashlib.sha256(f"{track}:{info.st_size}:{info.st_mtime_ns}".encode()).hexdigest()[:16]
+known = helper.store_image("art", digest, ".png", small)
+check("embedded art already in the cache is reused", helper.extract_art(track) == known)
+
+# The cover being served survives even when the clock makes it look oldest.
+helper.MAX_ART_CACHE_BYTES = 1000
+fresh_cache()
+for name, size, when in (("art-now.png", 600, None), ("art-ahead.png", 600, 4_000_000_000)):
+    with open(os.path.join(helper.cache_dir(), name), "wb") as handle:
+        handle.write(b"x" * size)
+    if when:
+        os.utime(handle.name, (when, when))
+check("the cover being served is never the one evicted",
+      os.path.exists(helper.cached_art("now")) and cached_names() == ["art-now.png"], cached_names())
+
+fresh_cache()
+real_replace = os.replace
+try:
+    def refuse(src, dst):
+        raise OSError("disk full")
+    helper.os.replace = refuse
+    try:
+        helper.store_image("art", "x", ".png", b"x")
+    except OSError:
+        pass
+finally:
+    helper.os.replace = real_replace
+check("a failed write leaves nothing behind", os.listdir(helper.cache_dir()) == [".lock"],
+      os.listdir(helper.cache_dir()))
+
+fresh_cache()
+put("stuck", 600, 100)
+real_discard = helper._discard
+try:
+    helper._discard = lambda path: False
+    try:
+        helper.store_image("art", "y", ".png", b"x" * 600)
+        check("nothing is written when no room can be made", False, "no error raised")
+    except ValueError:
+        check("nothing is written when no room can be made", cached_names() == ["art-stuck.png"])
+finally:
+    helper._discard = real_discard
+
+if helper.fcntl:
+    helper.IMAGE_CACHE_LOCK_SECONDS = 0.1
+    with helper._image_cache_lock():
+        try:
+            helper.store_image("art", "z", ".png", b"x")
+            check("a stuck helper does not hang the others", False, "no error raised")
+        except ValueError:
+            check("a stuck helper does not hang the others", True)
 
 # Several helpers at once must not push the cache over its limit.
 fresh_cache()
