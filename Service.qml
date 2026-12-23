@@ -456,7 +456,7 @@ Item {
 
   // Cover art, and how it is sourced:
   //  - a local path or file url from the player loads directly off disk;
-  //  - an https url is downloaded by the helper into the size-bounded cache
+  //  - an https url is downloaded by the helper, size-bounded, into its limited cache
   //    (never by an Image element, whose byte flow Qt does not bound) and
   //    the card points at the cached file instead;
   //  - any other scheme, http included, is refused and never reaches an Image;

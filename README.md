@@ -70,7 +70,7 @@ trace:
 
 ```bash
 rm -rf ~/.local/share/omarchy-scrobble   # signer + ListenBrainz sessions
-rm -rf ~/.cache/omarchy-scrobble         # cached profile and avatar
+rm -rf ~/.cache/omarchy-scrobble         # cached profile, avatar and covers
 rm -rf ~/.config/omarchy-scrobble        # config file, if you made one
 ```
 
@@ -329,8 +329,10 @@ bin/omarchy-scrobble doctor
   the validated address — and cached under `~/.cache/omarchy-scrobble`; local
   artwork loads directly from disk. No QML network fetch is involved.
 - **Stores** the signer session, the ListenBrainz session, a cached copy of
-  your Nostr profile picture, and the cached album art for the current track,
-  in the paths listed under [Remove it](#remove-it).
+  your Nostr profile picture, and recently played album art,
+  in the paths listed under [Remove it](#remove-it). The art is limited to
+  32 MiB and 256 covers; the least recently played ones are deleted to make
+  room, and only the current profile picture is kept.
 - **Writes** its own entry in `~/.config/omarchy/shell.json` when you toggle
   publishing from the card — the standard mechanism every bar widget uses for
   its own settings, and only on a click. It does not touch anything else in

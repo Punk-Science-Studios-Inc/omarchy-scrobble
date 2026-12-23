@@ -11,6 +11,7 @@ Run: python3 tests/art_test.py
 
 import importlib.util
 import os
+import subprocess
 import sys
 import tempfile
 from importlib.machinery import SourceFileLoader
@@ -274,12 +275,127 @@ saved_validate = helper.validate_avatar_url
 try:
     helper.validate_avatar_url = lambda value: (_ for _ in ()).throw(ValueError("stopped"))
     try:
-        helper.download_art("https://covers.example/a.png")
+        helper.download_art("https://covers.example/uncached.png")
         check("download_art routes through the public-address validator", False, "no error raised")
     except ValueError:
         check("download_art routes through the public-address validator", True)
 finally:
     helper.validate_avatar_url = saved_validate
+
+# ------------------------------------------------------------- cache bounds
+
+print("\nartwork cache bounds")
+
+helper.MAX_ART_CACHE_BYTES = 1000
+helper.MAX_ART_CACHE_FILES = 5
+
+
+def fresh_cache():
+    os.environ["XDG_CACHE_HOME"] = tempfile.mkdtemp(prefix="scrobble-cache-test-")
+    os.makedirs(helper.cache_dir())
+
+
+def cached_names(prefix="art-"):
+    return sorted(n for n in os.listdir(helper.cache_dir()) if n.startswith(prefix))
+
+
+def put(digest, size, age):
+    """Store a cover and pretend it was last played `age` seconds ago."""
+    path = helper.store_image("art", digest, ".png", b"x" * size)
+    then = os.stat(path).st_mtime - age
+    os.utime(path, (then, then))
+    return path
+
+
+def cached_bytes():
+    return sum(os.path.getsize(os.path.join(helper.cache_dir(), n)) for n in cached_names())
+
+
+fresh_cache()
+put("a", 400, 300)
+put("b", 400, 200)
+check("a cover that is played again is served from the cache",
+      os.path.basename(helper.cached_art("a")) == "art-a.png")
+put("c", 400, 0)
+check("the least recently played cover is evicted, not the oldest download",
+      cached_names() == ["art-a.png", "art-c.png"], cached_names())
+
+fresh_cache()
+high_water = []
+real_replace = os.replace
+try:
+    # Measured with the new file still staged next to the cached ones.
+    helper.os.replace = lambda src, dst: (
+        high_water.append(cached_bytes() + os.path.getsize(src)), real_replace(src, dst))
+    for n in range(20):
+        put(f"n{n:02}", 300, 100 - n)
+finally:
+    helper.os.replace = real_replace
+check("the byte limit holds even while a cover is being written",
+      len(high_water) == 20 and max(high_water) <= 1000, high_water)
+
+fresh_cache()
+for n in range(9):
+    put(f"n{n}", 1, 100 - n)
+check("the number of covers is limited too",
+      cached_names() == [f"art-n{n}.png" for n in range(4, 9)], cached_names())
+
+fresh_cache()
+try:
+    helper.store_image("art", "big", ".png", b"x" * 1001)
+    check("a cover larger than the whole cache is refused", False, "no error raised")
+except ValueError:
+    check("a cover larger than the whole cache is refused", cached_names() == [], cached_names())
+
+# A cache left over the limit by an older version shrinks on the next play,
+# even when that play is already cached.
+fresh_cache()
+for n in range(30):
+    with open(os.path.join(helper.cache_dir(), f"art-old{n:02}.jpg"), "wb") as handle:
+        handle.write(b"x" * 200)
+    os.utime(handle.name, (1000 + n, 1000 + n))
+helper.cached_art("old00")
+check("an oversized cache from an older version is trimmed",
+      cached_bytes() <= 1000 and "art-old00.jpg" in cached_names(), cached_names())
+
+fresh_cache()
+outside = write_file("not-ours.png", b"keep me")
+for name in ("profile.json", "profile.json.part", "art-x.png.part", ".art-dead", ".avatar-dead"):
+    with open(os.path.join(helper.cache_dir(), name), "wb") as handle:
+        handle.write(b"x" * 600)
+os.symlink(outside, os.path.join(helper.cache_dir(), "art-link.png"))
+check("a symlink is not served as a cached cover", helper.cached_art("link") == "")
+put("a", 900, 0)
+left = os.listdir(helper.cache_dir())
+check("files left by a crashed helper are removed",
+      not {"art-x.png.part", ".art-dead", ".avatar-dead"} & set(left), left)
+check("the cached profile is never evicted",
+      {"profile.json", "profile.json.part"} <= set(left), left)
+helper.store_image("art", "b", ".png", b"x" * 900)
+check("evicting never reaches outside the cache", os.path.exists(outside))
+
+fresh_cache()
+helper.store_image("avatar", "one", ".png", b"1")
+put("a", 900, 0)
+helper.store_image("avatar", "two", ".png", b"2")
+put("b", 900, 0)
+check("only the current profile picture is kept, and covers do not evict it",
+      cached_names("avatar-") == ["avatar-two.png"], cached_names("avatar-"))
+
+# Several helpers at once must not push the cache over its limit.
+fresh_cache()
+script = (
+    "import importlib.util, sys\n"
+    "from importlib.machinery import SourceFileLoader\n"
+    f"spec = importlib.util.spec_from_loader('h', SourceFileLoader('h', {HELPER!r}))\n"
+    "h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)\n"
+    "h.MAX_ART_CACHE_BYTES = 1000; h.MAX_ART_CACHE_FILES = 5\n"
+    "for n in range(25): h.store_image('art', f'{sys.argv[1]}-{n}', '.png', b'x' * 300)\n"
+)
+workers = [subprocess.Popen([sys.executable, "-c", script, str(n)]) for n in range(4)]
+codes = [worker.wait() for worker in workers]
+check("concurrent helpers stay within the limit",
+      codes == [0] * 4 and 0 < cached_bytes() <= 1000, (codes, cached_names()))
 
 print()
 if failures:
