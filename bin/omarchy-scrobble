@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import hmac
 import http.client
@@ -34,6 +35,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+try:
+    import fcntl
+except ImportError:  # not a POSIX platform: single-process use, no lock needed
+    fcntl = None
 
 VERSION = "1.3.0"
 USER_AGENT = f"omarchy-scrobble/{VERSION}"
@@ -62,6 +68,9 @@ STATUS_D_TAG = "music"
 
 MAX_AVATAR_BYTES = 4 * 1024 * 1024
 MAX_AVATAR_REDIRECTS = 5
+MAX_ART_CACHE_BYTES = 32 * 1024 * 1024        # all cached covers together
+MAX_ART_CACHE_FILES = 256                     # and how many of them there may be
+IMAGE_CACHE_LOCK_SECONDS = 5                  # a stuck helper must not hang the others
 MAX_HTTP_RESPONSE_BYTES = 1024 * 1024        # 1 MiB cap on any HTTP response we parse
 MAX_WS_PAYLOAD_BYTES = 256 * 1024             # 256 KiB cap on any WebSocket frame payload
 MAX_WS_HANDSHAKE_BYTES = 16 * 1024            # 16 KiB cap on relay handshake headers
@@ -94,6 +103,127 @@ def config_path() -> str:
 
 def cache_dir() -> str:
     return os.path.join(cache_home(), "omarchy-scrobble")
+
+
+# --------------------------------------------------------------- image cache
+#
+# Covers and the profile picture live in one flat directory. Covers are kept
+# to MAX_ART_CACHE_BYTES and MAX_ART_CACHE_FILES by evicting the least
+# recently played first: every play bumps the file's mtime, so what is played
+# often stays without keeping any play history. Room is made before a cover is
+# written, so the limit holds at all times, not just after a clean-up. Only
+# the current profile picture is kept, plus a new one while it replaces it.
+
+
+@contextlib.contextmanager
+def _image_cache_lock():
+    """Serialise helpers that change the image cache."""
+    os.makedirs(cache_dir(), exist_ok=True)
+    if fcntl is None:
+        yield
+        return
+    descriptor = os.open(
+        os.path.join(cache_dir(), ".lock"), os.O_RDWR | os.O_CREAT | NOFOLLOW | CLOEXEC, 0o600
+    )
+    try:
+        deadline = time.monotonic() + IMAGE_CACHE_LOCK_SECONDS
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ValueError("the image cache is busy") from None
+                time.sleep(0.02)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def _discard(path: str) -> bool:
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    return True
+
+
+def _prune_image_cache(incoming: int = 0, keep: str = ""):
+    """Evict covers until `incoming` more bytes fit. Call with the lock held.
+
+    `keep` names the cover being served, which is never evicted. Raises
+    ValueError when room cannot be made, so the caller does not write.
+    """
+    covers = []
+    with os.scandir(cache_dir()) as entries:
+        for entry in entries:
+            name = entry.name
+            # Every image write happens under the lock, so a temporary seen
+            # here was left by a helper that died.
+            if name.startswith((".art-", ".avatar-")) or (
+                name.startswith(("art-", "avatar-")) and name.endswith(".part")
+            ):
+                _discard(entry.path)
+            elif name.startswith("art-"):
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                covers.append((info.st_mtime_ns, info.st_size, entry.path))
+
+    total = sum(size for _, size, _ in covers) + incoming
+    count = len(covers) + (1 if incoming else 0)
+    for _, size, path in sorted(covers):
+        if total <= MAX_ART_CACHE_BYTES and count <= MAX_ART_CACHE_FILES:
+            break
+        if path != keep and _discard(path):
+            total -= size
+            count -= 1
+    if incoming and (total > MAX_ART_CACHE_BYTES or count > MAX_ART_CACHE_FILES):
+        raise ValueError("no room in the artwork cache")
+
+
+def cached_art(digest: str) -> str:
+    """Path of an already cached cover, marked as just played, or ""."""
+    with _image_cache_lock():
+        for name in os.listdir(cache_dir()):
+            if not name.startswith(f"art-{digest}.") or name.endswith(".part"):
+                continue
+            path = os.path.join(cache_dir(), name)
+            if os.path.islink(path) or not os.path.isfile(path) or not os.path.getsize(path):
+                continue
+            os.utime(path)
+            _prune_image_cache(keep=path)
+            return path
+    return ""
+
+
+def store_image(prefix: str, digest: str, extension: str, blob: bytes) -> str:
+    """Write an image into the bounded cache and return its path."""
+    with _image_cache_lock():
+        target = os.path.join(cache_dir(), f"{prefix}-{digest}{extension}")
+        _prune_image_cache(incoming=len(blob) if prefix == "art" else 0)
+        descriptor, temporary = tempfile.mkstemp(prefix=f".{prefix}-", dir=cache_dir())
+        try:
+            with os.fdopen(descriptor, "wb") as staged:
+                staged.write(blob)
+                staged.flush()
+                os.fsync(staged.fileno())
+            os.replace(temporary, target)
+        except BaseException:
+            _discard(temporary)
+            raise
+        return target
+
+
+def discard_other_avatars(keep: str):
+    """Delete every cached profile picture but `keep`."""
+    with _image_cache_lock():
+        for name in os.listdir(cache_dir()):
+            if name.startswith("avatar-") and name != os.path.basename(keep):
+                _discard(os.path.join(cache_dir(), name))
 
 
 def _open_private_file(path: str, flags: int, require_private_mode: bool = True):
@@ -1859,6 +1989,11 @@ def _download_image(url: str, *, prefix: str) -> str:
     if not blob:
         raise ValueError("image response is empty")
 
+    if not _looks_like_image(content_type, blob):
+        # Cached covers are reused, so an error page served as a success must
+        # not take the cover's place.
+        raise ValueError("response is not an image")
+
     extension = {
         "image/png": ".png",
         "image/jpeg": ".jpg",
@@ -1866,20 +2001,29 @@ def _download_image(url: str, *, prefix: str) -> str:
         "image/webp": ".webp",
         "image/gif": ".gif",
         "image/svg+xml": ".svg",
-    }.get(content_type, os.path.splitext(urllib.parse.urlsplit(current).path)[1] or ".img")
+    }.get(content_type, ".img")
+    return store_image(prefix, _url_digest(url), extension, blob)
 
-    os.makedirs(cache_dir(), exist_ok=True)
-    digest = hashlib.sha256(current.encode()).hexdigest()[:16]
-    path = os.path.join(cache_dir(), f"{prefix}-{digest}{extension}")
-    temporary = path + ".part"
-    with open(temporary, "wb") as handle:
-        handle.write(blob)
-    os.replace(temporary, path)
-    return path
+
+def _looks_like_image(content_type: str, blob: bytes) -> bool:
+    head = blob[:4096].lstrip().lower()
+    if head.startswith((b"<", b"\xef\xbb\xbf<")):
+        return b"<svg" in head and b"<html" not in head
+    return content_type.lower().startswith("image/") or blob.startswith(
+        (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF8", b"RIFF")
+    )
+
+
+def _url_digest(url: str) -> str:
+    return hashlib.sha256(url.encode()).hexdigest()[:16]
 
 
 def download_avatar(url: str) -> str:
-    """Cache the profile picture locally so QML can point an Image at a file."""
+    """Cache the profile picture locally so QML can point an Image at a file.
+
+    The one the cached profile names stays until its replacement is recorded.
+    """
+    discard_other_avatars(str(load_cached_profile().get("avatarPath") or ""))
     return _download_image(url, prefix="avatar")
 
 
@@ -1888,6 +2032,9 @@ def download_art(url: str) -> str:
     parts = urllib.parse.urlsplit(url)
     if parts.scheme != "https":
         raise ValueError("remote art must be https")
+    cached = cached_art(_url_digest(url))
+    if cached:
+        return cached
     return _download_image(url, prefix="art")
 
 
@@ -2506,6 +2653,10 @@ def extract_art(url: str) -> str:
     path = resolve_track_file(url)
     try:
         stat = os.stat(path)
+        digest = hashlib.sha256(f"{path}:{stat.st_size}:{stat.st_mtime_ns}".encode()).hexdigest()[:16]
+        cached = cached_art(digest)
+        if cached:
+            return cached  # same file, same art
         with open(path, "rb") as handle:
             head = handle.read(MAX_TAG_BYTES)
             found = extract_id3_art(head) or extract_flac_art(head)
@@ -2518,25 +2669,7 @@ def extract_art(url: str) -> str:
     if found is None:
         return ""
     mime, picture = found
-    os.makedirs(cache_dir(), exist_ok=True)
-    digest = hashlib.sha256(f"{path}:{stat.st_size}:{stat.st_mtime_ns}".encode()).hexdigest()[:16]
-    target = os.path.join(cache_dir(), f"art-{digest}{art_extension(mime, picture)}")
-    if os.path.exists(target):
-        return target  # same file, same art, already cached
-    descriptor, temporary = tempfile.mkstemp(prefix=".art-", dir=cache_dir())
-    try:
-        with os.fdopen(descriptor, "wb") as staged:
-            staged.write(picture)
-            staged.flush()
-            os.fsync(staged.fileno())
-        os.replace(temporary, target)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
-    return target
+    return store_image("art", digest, art_extension(mime, picture), picture)
 
 
 # ---------------------------------------------------------------------- cli
@@ -2620,6 +2753,11 @@ def cmd_profile(args, config) -> int:
             profile["avatarError"] = str(error)
 
     store_cached_profile(profile)
+    if profile["avatarPath"]:
+        try:
+            discard_other_avatars(profile["avatarPath"])
+        except (OSError, ValueError):
+            pass  # the next refresh tries again
     return emit({"ok": True, "cached": False, "mode": mode, **profile})
 
 

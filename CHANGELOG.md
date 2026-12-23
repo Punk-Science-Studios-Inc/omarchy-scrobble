@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.6
+
+The artwork cache no longer grows without limit.
+
+- Keep cached covers to 32 MiB and 256 files; the least recently played are
+  deleted to make room before a new one is written. A cache already over the
+  limit is trimmed the next time a cover is loaded
+- Reuse a downloaded cover when it is played again instead of fetching it anew,
+  and refuse a download that is not an image
+- Keep only the current profile picture, and clean up files left by an
+  interrupted download
+
 ## 1.5.5
 
 Last.fm shows what you are playing now.
